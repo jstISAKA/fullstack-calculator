@@ -13,95 +13,82 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-const operation = () => screen.getByLabelText('Operation');
-const submit = () => screen.getByRole<HTMLButtonElement>('button', { name: /^Calculat/ });
-const result = () => screen.getByRole('status').textContent;
+const button = (name: string) => screen.getByRole('button', { name });
+const display = () => screen.getByRole('status').textContent;
 
-it('calculates and shows the formatted result', async () => {
+async function click(...names: string[]) {
+  for (const name of names) await userEvent.click(button(name));
+}
+
+it('calculates with the buttons', async () => {
   calculateMock.mockResolvedValue(0.30000000000000004);
-
-  await userEvent.type(screen.getByLabelText('First number (a)'), '0.1');
-  await userEvent.type(screen.getByLabelText('Second number (b)'), '0.2');
-  await userEvent.click(submit());
+  await click('0', 'Decimal point', '1', 'Add', '0', 'Decimal point', '2', 'Equals');
 
   expect(calculateMock).toHaveBeenCalledWith({ operation: 'add', a: 0.1, b: 0.2 });
-  expect(result()).toBe('0.1 + 0.2 =0.3');
+  expect(display()).toBe('0.1 + 0.2 =0.3');
 });
 
-it('validates both fields without calling the API', async () => {
-  await userEvent.type(screen.getByLabelText('Second number (b)'), 'abc');
-  await userEvent.click(submit());
-
-  expect(screen.getByText('Enter a number.')).toBeTruthy();
-  expect(screen.getByText('Enter a valid number, for example 12.5.')).toBeTruthy();
-  expect(document.activeElement).toBe(screen.getByLabelText('First number (a)'));
+it('sends no request when the second number is missing', async () => {
+  await click('5', 'Add', 'Equals');
   expect(calculateMock).not.toHaveBeenCalled();
-
-  await userEvent.type(screen.getByLabelText('First number (a)'), '1');
-  expect(screen.queryByText('Enter a number.')).toBeNull();
 });
 
-it('explains the percentage operation', async () => {
-  calculateMock.mockResolvedValue(30);
-  await userEvent.selectOptions(operation(), 'percentage');
-  expect(screen.getByRole('option', { name: 'Percentage: a% of b' })).toBeTruthy();
+it.each([
+  ['+', 'add'],
+  ['-', 'subtract'],
+  ['*', 'multiply'],
+  ['/', 'divide'],
+])('calculates with the keyboard: %s', async (key, operation) => {
+  calculateMock.mockResolvedValue(42);
+  await userEvent.keyboard(`12${key}3.5{Enter}`);
 
-  await userEvent.type(screen.getByLabelText('Percent (a)'), '20');
-  await userEvent.type(screen.getByLabelText('Of number (b)'), '150');
-  await userEvent.click(submit());
-
-  expect(result()).toBe('20% of 150 =30');
+  expect(calculateMock).toHaveBeenCalledWith({ operation, a: 12, b: 3.5 });
+  expect(display()).toContain('42');
 });
 
-it('uses only one number for the square root', async () => {
-  calculateMock.mockResolvedValue(3);
-  await userEvent.type(screen.getByLabelText('Second number (b)'), '7');
-  await userEvent.selectOptions(operation(), 'sqrt');
-  expect(screen.queryByLabelText(/\(b\)/)).toBeNull();
-
-  await userEvent.type(screen.getByLabelText('Number (a)'), '9');
-  await userEvent.click(submit());
-
-  expect(calculateMock).toHaveBeenCalledWith({ operation: 'sqrt', a: 9, b: undefined });
+it('supports Backspace and Escape', async () => {
+  await userEvent.keyboard('123{Backspace}');
+  expect(display()).toBe('12');
+  await userEvent.keyboard('{Escape}');
+  expect(display()).toBe('0');
 });
 
-it('disables the button while the request is running', async () => {
+it('uses Enter as equals even when another button has the focus', async () => {
+  calculateMock.mockResolvedValue(8);
+  await click('5', 'Add', '3');
+  await userEvent.keyboard('{Enter}');
+  expect(calculateMock).toHaveBeenCalledWith({ operation: 'add', a: 5, b: 3 });
+});
+
+it('ignores browser shortcuts', async () => {
+  await userEvent.keyboard('{Control>}5{/Control}');
+  expect(display()).toBe('0');
+});
+
+it('disables the keys while the request is running', async () => {
   let finish!: (value: number) => void;
   calculateMock.mockReturnValue(new Promise((resolve) => (finish = resolve)));
 
-  await userEvent.type(screen.getByLabelText('First number (a)'), '1');
-  await userEvent.type(screen.getByLabelText('Second number (b)'), '2{Enter}');
-  expect(submit().disabled).toBe(true);
+  await userEvent.keyboard('5+3{Enter}');
+  for (const key of screen.getAllByRole('button')) {
+    expect(key.getAttribute('aria-disabled')).toBe('true');
+  }
 
-  await userEvent.keyboard('{Enter}');
+  await click('Equals');
+  await userEvent.keyboard('7{Enter}');
   expect(calculateMock).toHaveBeenCalledTimes(1);
 
-  finish(3);
-  await screen.findByText('3');
-  expect(submit().disabled).toBe(false);
+  finish(8);
+  await screen.findByText('8', { selector: '.value' });
+  expect(button('Equals').getAttribute('aria-disabled')).toBe('false');
 });
 
-it('shows request errors and lets the user try again', async () => {
-  calculateMock.mockRejectedValueOnce(new Error('Cannot reach the calculator server.'));
-  calculateMock.mockResolvedValueOnce(3);
-
-  await userEvent.type(screen.getByLabelText('First number (a)'), '1');
-  await userEvent.type(screen.getByLabelText('Second number (b)'), '2');
-  await userEvent.click(submit());
+it('shows request errors and starts clean with a digit', async () => {
+  calculateMock.mockRejectedValue(new Error('Cannot reach the calculator server.'));
+  await userEvent.keyboard('5+3{Enter}');
   expect(screen.getByRole('alert').textContent).toBe('Cannot reach the calculator server.');
 
-  await userEvent.click(submit());
+  await click('7');
   expect(screen.queryByRole('alert')).toBeNull();
-  expect(result()).toBe('1 + 2 =3');
-});
-
-it('changes the sign of a number', async () => {
-  const field = screen.getByLabelText<HTMLInputElement>('First number (a)');
-  await userEvent.type(field, '5');
-
-  const button = screen.getByRole('button', { name: 'Change sign of a' });
-  await userEvent.click(button);
-  expect(field.value).toBe('-5');
-  await userEvent.click(button);
-  expect(field.value).toBe('5');
+  expect(display()).toBe('7');
 });

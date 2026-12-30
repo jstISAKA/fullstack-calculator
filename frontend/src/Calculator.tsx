@@ -1,132 +1,122 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { calculate } from './api';
-import { formatNumber } from './format';
-import { NumberField } from './NumberField';
-import { OPERATIONS, type Operation } from './operations';
-import { parseNumber } from './validation';
+import { applyError, applyResult, displayText, INITIAL_STATE, pressKey, type Key } from './keypad';
 
-type Outcome =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'success'; expression: string; result: number }
-  | { status: 'error'; message: string };
+interface ButtonInfo {
+  key: Key;
+  text: ReactNode;
+  /** Accessible name, for symbols that screen readers read badly. */
+  label?: string;
+  className?: string;
+}
+
+const BUTTONS: ButtonInfo[] = [
+  { key: 'clear', text: 'C', label: 'Clear', className: 'action wide' },
+  { key: 'backspace', text: '⌫', label: 'Backspace', className: 'action wide' },
+
+  { key: 'sqrt', text: '√', label: 'Square root', className: 'action' },
+  { key: 'power', text: <span>x<sup>y</sup></span>, label: 'Power', className: 'action' },
+  { key: 'percentage', text: '% of', className: 'action' },
+  { key: 'divide', text: '÷', label: 'Divide', className: 'action' },
+
+  { key: '7', text: '7' },
+  { key: '8', text: '8' },
+  { key: '9', text: '9' },
+  { key: 'multiply', text: '×', label: 'Multiply', className: 'action' },
+
+  { key: '4', text: '4' },
+  { key: '5', text: '5' },
+  { key: '6', text: '6' },
+  { key: 'subtract', text: '−', label: 'Subtract', className: 'action' },
+
+  { key: '1', text: '1' },
+  { key: '2', text: '2' },
+  { key: '3', text: '3' },
+  { key: 'add', text: '+', label: 'Add', className: 'action' },
+
+  { key: 'sign', text: '±', label: 'Change sign' },
+  { key: '0', text: '0' },
+  { key: '.', text: '.', label: 'Decimal point' },
+  { key: 'equals', text: '=', label: 'Equals', className: 'equals' },
+];
+
+const KEYBOARD: Record<string, Key> = {
+  '.': '.',
+  ',': '.', // The decimal key on many European keyboards.
+  '+': 'add',
+  '-': 'subtract',
+  '*': 'multiply',
+  '/': 'divide',
+  Enter: 'equals',
+  Backspace: 'backspace',
+  Escape: 'clear',
+};
 
 export function Calculator() {
-  const [operation, setOperation] = useState<Operation>('add');
-  const [a, setA] = useState('');
-  const [b, setB] = useState('');
-  const [errors, setErrors] = useState<{ a?: string; b?: string }>({});
-  const [outcome, setOutcome] = useState<Outcome>({ status: 'idle' });
-  const inputA = useRef<HTMLInputElement>(null);
-  const inputB = useRef<HTMLInputElement>(null);
+  const [state, setState] = useState(INITIAL_STATE);
+  const isLoading = state.pending !== null;
 
-  const { labelA, labelB, formula } = OPERATIONS[operation];
-  const isLoading = outcome.status === 'loading';
+  async function press(key: Key) {
+    const next = pressKey(state, key);
+    setState(next);
+    // While a request is running, pressKey returns the same state: do not send it twice.
+    if (!next.pending || next === state) return;
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-
-    const parsedA = parseNumber(a);
-    const parsedB = labelB ? parseNumber(b) : undefined;
-    const errorA = 'error' in parsedA ? parsedA.error : undefined;
-    const errorB = parsedB && 'error' in parsedB ? parsedB.error : undefined;
-    setErrors({ a: errorA, b: errorB });
-
-    if ('error' in parsedA || (parsedB && 'error' in parsedB)) {
-      setOutcome({ status: 'idle' });
-      (errorA ? inputA : inputB).current?.focus();
-      return;
-    }
-
-    const valueA = parsedA.value;
-    const valueB = parsedB?.value;
-    setOutcome({ status: 'loading' });
     try {
-      const result = await calculate({ operation, a: valueA, b: valueB });
-      const expression = formula(formatOperand(valueA), formatOperand(valueB ?? 0));
-      setOutcome({ status: 'success', expression, result });
+      const result = await calculate(next.pending.request);
+      setState(applyResult(next, result));
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Something went wrong.';
-      setOutcome({ status: 'error', message });
+      setState(applyError(next, message));
     }
   }
+
+  // Runs after every render, so that the listener always sees the latest state.
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const key = /^\d$/.test(event.key) ? (event.key as Key) : KEYBOARD[event.key];
+      if (!key) return;
+      // Otherwise Enter would also click the focused button.
+      event.preventDefault();
+      void press(key);
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  });
 
   return (
     <main className="calculator">
       <h1>Calculator</h1>
 
-      <form onSubmit={handleSubmit} noValidate>
-        <div className="field">
-          <label htmlFor="operation">Operation</label>
-          <select
-            id="operation"
-            value={operation}
-            onChange={(event) => {
-              setOperation(event.target.value as Operation);
-              setErrors({});
-            }}
-          >
-            {Object.entries(OPERATIONS).map(([value, info]) => (
-              <option key={value} value={value}>
-                {info.name}: {info.formula('a', 'b')}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <NumberField
-          name="a"
-          label={labelA}
-          value={a}
-          error={errors.a}
-          inputRef={inputA}
-          onChange={(value) => {
-            setA(value);
-            setErrors({ ...errors, a: undefined });
-          }}
-        />
-        {labelB && (
-          <NumberField
-            name="b"
-            label={labelB}
-            value={b}
-            error={errors.b}
-            inputRef={inputB}
-            onChange={(value) => {
-              setB(value);
-              setErrors({ ...errors, b: undefined });
-            }}
-          />
-        )}
-
-        <button type="submit" className="submit" disabled={isLoading}>
-          {isLoading ? 'Calculating…' : 'Calculate'}
-        </button>
-      </form>
-
-      <section className="outcome" aria-label="Result">
+      <div className="display">
         {/* Always rendered, so that screen readers announce changes inside it. */}
         <output>
-          {outcome.status === 'idle' && <span className="hint">The result appears here.</span>}
-          {outcome.status === 'success' && (
-            <>
-              <span className="expression">{outcome.expression} =</span>
-              <span className="result">{formatNumber(outcome.result)}</span>
-            </>
-          )}
+          <span className="expression">{state.expression}</span>
+          {state.error === null && <span className="value">{displayText(state)}</span>}
         </output>
-        {outcome.status === 'error' && (
+        {state.error !== null && (
           <p role="alert" className="error">
-            {outcome.message}
+            {state.error}
           </p>
         )}
-      </section>
+      </div>
+
+      <div className="keys">
+        {BUTTONS.map(({ key, text, label, className }) => (
+          // aria-disabled, unlike disabled, keeps the keyboard focus on the button.
+          <button
+            key={key}
+            type="button"
+            className={className}
+            aria-label={label}
+            aria-disabled={isLoading}
+            onClick={() => press(key)}
+          >
+            {text}
+          </button>
+        ))}
+      </div>
     </main>
   );
-}
-
-// Parentheses avoid confusing expressions such as "5 − -3" or "-2 ^ 2".
-function formatOperand(value: number): string {
-  const text = formatNumber(value);
-  return value < 0 ? `(${text})` : text;
 }
