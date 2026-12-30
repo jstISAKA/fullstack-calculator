@@ -74,13 +74,33 @@ it('disables the keys while the request is running', async () => {
     expect(key.getAttribute('aria-disabled')).toBe('true');
   }
 
-  await click('Equals');
-  await userEvent.keyboard('7{Enter}');
+  await click('7', 'Equals');
   expect(calculateMock).toHaveBeenCalledTimes(1);
 
   finish(8);
   await screen.findByText('8', { selector: '.value' });
   expect(button('Equals').getAttribute('aria-disabled')).toBe('false');
+});
+
+it('keeps keys that are typed while a request is running', async () => {
+  const slowly = (value: number) => new Promise<number>((resolve) => setTimeout(resolve, 50, value));
+  calculateMock.mockReturnValueOnce(slowly(5)).mockReturnValueOnce(slowly(225));
+
+  await userEvent.keyboard('2+3*45{Enter}');
+  await screen.findByText('225');
+
+  expect(calculateMock).toHaveBeenNthCalledWith(1, { operation: 'add', a: 2, b: 3 });
+  expect(calculateMock).toHaveBeenNthCalledWith(2, { operation: 'multiply', a: 5, b: 45 });
+});
+
+it('drops the waiting keys after an error, so that the message stays visible', async () => {
+  let fail!: (error: Error) => void;
+  calculateMock.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+
+  await userEvent.keyboard('5/0*45');
+  fail(new Error('Cannot divide by zero.'));
+
+  expect((await screen.findByRole('alert')).textContent).toBe('Cannot divide by zero.');
 });
 
 it('shows request errors and starts clean with a digit', async () => {

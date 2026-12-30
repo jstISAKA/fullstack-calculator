@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { calculate } from './api';
-import { applyError, applyResult, displayText, INITIAL_STATE, pressKey, type Key } from './keypad';
+import { applyError, applyResult, displayText, INITIAL_STATE, pressKey, type Key, type State } from './keypad';
 
 interface ButtonInfo {
   key: Key;
@@ -56,22 +56,36 @@ export function Calculator() {
   const [state, setState] = useState(INITIAL_STATE);
   const isLoading = state.pending !== null;
 
-  async function press(key: Key) {
-    const next = pressKey(state, key);
-    setState(next);
-    // While a request is running, pressKey returns the same state: do not send it twice.
-    if (!next.pending || next === state) return;
+  // Events and answers can arrive between two renders, so they read the latest state from here.
+  const latestState = useRef(state);
+  const waitingKeys = useRef<Key[]>([]);
 
-    try {
-      const result = await calculate(next.pending.request);
-      setState(applyResult(next, result));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Something went wrong.';
-      setState(applyError(next, message));
+  function update(next: State) {
+    latestState.current = next;
+    setState(next);
+  }
+
+  async function press(key: Key) {
+    if (latestState.current.pending) return;
+
+    let next = pressKey(latestState.current, key);
+    update(next);
+
+    // Usually runs once. A waiting key can start another request.
+    while (next.pending) {
+      try {
+        next = applyResult(next, await calculate(next.pending.request));
+      } catch (error) {
+        waitingKeys.current = [];
+        next = applyError(next, error instanceof Error ? error.message : 'Something went wrong.');
+      }
+      while (!next.pending && waitingKeys.current.length > 0) {
+        next = pressKey(next, waitingKeys.current.shift()!);
+      }
+      update(next);
     }
   }
 
-  // Runs after every render, so that the listener always sees the latest state.
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -79,7 +93,10 @@ export function Calculator() {
       if (!key) return;
       // Otherwise Enter would also click the focused button.
       event.preventDefault();
-      void press(key);
+
+      // A fast typist must not lose digits while a request is running.
+      if (latestState.current.pending) waitingKeys.current.push(key);
+      else void press(key);
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
