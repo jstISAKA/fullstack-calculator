@@ -1,0 +1,11 @@
+# Go
+coverage.out
+
+# Node
+node_modules/
+dist/
+coverage/
+
+# Local settings and secrets
+.env
+.env.*
