@@ -16,9 +16,18 @@ func main() {
 		address = "localhost:8080"
 	}
 
+	handler := api.NewHandler()
+	// In Docker, the same server also serves the built frontend.
+	if staticDir := os.Getenv("STATIC_DIR"); staticDir != "" {
+		mux := http.NewServeMux()
+		mux.Handle("/api/", handler)
+		mux.Handle("/", http.FileServer(http.Dir(staticDir)))
+		handler = mux
+	}
+
 	server := &http.Server{
 		Addr:        address,
-		Handler:     api.NewHandler(),
+		Handler:     handler,
 		ReadTimeout: 5 * time.Second, // Do not let slow clients hold connections open.
 	}
 
